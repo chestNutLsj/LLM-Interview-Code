@@ -1,4 +1,3 @@
-import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -26,7 +25,9 @@ class ScaledDotProductAttention(nn.Module):
         d_k = Q.size(-1)
 
         # (B, T_q, d_k)
-        scores = torch.matmul(Q, K.transpose(-2, -1)) / math.sqrt(d_k)
+        scores = torch.matmul(Q, K.transpose(-2, -1)) / torch.sqrt(
+            torch.tensor(d_k, dtype=Q.dtype)
+        )
 
         if mask is not None:
             scores = scores.masked_fill(mask == 0, float("-inf"))
@@ -111,9 +112,12 @@ class MultiHeadAttention(nn.Module):
         K = K.view(batch_size, -1, self.num_heads, self.d_k).transpose(1, 2)
         V = V.view(batch_size, -1, self.num_heads, self.d_k).transpose(1, 2)
 
-        # Apply mask (add head dimension if needed)
+        # Apply mask — only add head dim for 3D masks (B, T_q, T_k),
+        # 4D masks (B, 1, T_q, T_k) pass through unchanged.
+        # 5D mask on 4D scores causes silent errors in masked_fill.
         if mask is not None:
-            mask = mask.unsqueeze(1)  # (B, 1, T_q, T_k) -> broadcast across heads
+            if mask.dim() == 3:
+                mask = mask.unsqueeze(1)
 
         # Scaled dot-product attention per head
         attn_out, attn_weights = self.attention(Q, K, V, mask)

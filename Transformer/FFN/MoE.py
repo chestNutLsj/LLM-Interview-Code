@@ -3,7 +3,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from dataclasses import dataclass
 from typing import Optional, Dict, Any
-from .Dense import MLP
+from .FFN import FeedForwardNetwork as FFN
 
 
 @dataclass
@@ -22,7 +22,7 @@ class MoERoutingOutput:
 
 class MixtureOfExperts(nn.Module):
     """Base MoE FFN:
-    - experts reuse the same MLP architecture but have separate parameters
+    - experts reuse the same FFN architecture but have separate parameters
     - subclasses can override routing() to add aux loss / bias routing / switch top-1
     """
 
@@ -50,10 +50,10 @@ class MixtureOfExperts(nn.Module):
         # Router
         self.gate = nn.Linear(d_model, num_experts, bias=gate_bias)
 
-        # Experts: reuse the MLP
+        # Experts: reuse the FFN
         self.experts = nn.ModuleList(
             [
-                MLP(
+                FFN(
                     d_model=d_model,
                     d_ff=d_ff,
                     bias=bias,
@@ -344,3 +344,32 @@ class MoELossFreeLB(MixtureOfExperts):
                 "expert_bias": self.expert_bias.detach().clone(),
             },
         )
+
+
+# ---------------------------------------------------------------------------
+# 模块级工具函数: 不依赖 MoE 实例, 单独演示 top-k 路由逻辑
+# ---------------------------------------------------------------------------
+
+def moe_router(x, gate, top_k=2):
+    """
+    独立 Router: 给定输入和 gate 权重, 返回每个 token 选中的 expert 及权重。
+
+    等价于 MixtureOfExperts.routing() 的核心逻辑, 但不依赖类实例,
+    适合面试手撕和单元测试。
+
+    Args:
+        x:      (B, T, d_model)
+        gate:   nn.Linear(d_model, num_experts)
+        top_k:  每个 token 激活几个 expert
+
+    Returns:
+        topk_probs: (B, T, top_k) — 归一化后的 expert 权重
+        topk_idx:   (B, T, top_k) — 选中的 expert 编号
+
+    注意: top-k 选出后需要重新归一化 —— 选出的 k 个 softmax 权重和 < 1。
+    """
+    logits = gate(x)
+    probs = F.softmax(logits, dim=-1)
+    topk_probs, topk_idx = torch.topk(probs, top_k, dim=-1)
+    topk_probs = topk_probs / topk_probs.sum(dim=-1, keepdim=True)
+    return topk_probs, topk_idx
